@@ -1,0 +1,95 @@
+services:
+
+  etcd:
+    image: gcr.io/etcd-development/etcd:v3.5.7
+    restart: unless-stopped
+    command:
+      - etcd
+      - --name=etcd
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd:2380
+      - --initial-cluster=etcd=http://etcd:2380
+      - --initial-cluster-token=etcd-cluster
+      - --initial-cluster-state=new
+    volumes:
+      - etcd_data:/etcd-data
+    networks:
+      - apisix
+
+  apisix:
+    image: apache/apisix:3.16.0-debian
+    restart: unless-stopped
+    depends_on:
+      - etcd
+    volumes:
+      - ./apisix_conf/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    ports:
+      - "9080:9080"   # HTTP proxy
+      - "9443:9443"   # HTTPS proxy
+      - "9180:9180"   # Admin API
+      - "9091:9091"   # Prometheus metrics
+    networks:
+      - apisix
+
+  dashboard:
+    image: apache/apisix-dashboard:3.0.0-centos
+    restart: unless-stopped
+    depends_on:
+      - etcd
+    volumes:
+      - ./dashboard_conf/conf.yaml:/usr/local/apisix-dashboard/conf/conf.yaml:ro
+    ports:
+      - "9000:9000"
+    networks:
+      - apisix
+
+  # Demo upstream 1: full HTTP testing toolkit — routed via /httpbin, protected by key-auth
+  httpbin:
+    image: kennethreitz/httpbin:latest
+    restart: unless-stopped
+    networks:
+      - apisix
+
+  # Demo upstream 2: lightweight request mirror — routed via /whoami, protected by basic-auth
+  whoami:
+    image: traefik/whoami:latest
+    restart: unless-stopped
+    networks:
+      - apisix
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    restart: unless-stopped
+    depends_on:
+      - apisix
+    volumes:
+      - ./prometheus_conf/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    networks:
+      - apisix
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./grafana_conf/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    networks:
+      - apisix
+
+networks:
+  apisix:
+    driver: bridge
+
+volumes:
+  etcd_data:
+  grafana_data:

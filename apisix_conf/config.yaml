@@ -1,0 +1,38 @@
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+
+  etcd:
+    host:
+      - "http://etcd:2379"
+    prefix: /apisix
+    timeout: 30
+
+  admin:
+    # Default admin key — change this in any non-demo environment
+    admin_key:
+      - name: admin
+        key: edd1c9f034335f136f87ad84b625c8f1
+        role: admin
+    allow_admin:
+      - 0.0.0.0/0
+    admin_listen:
+      ip: 0.0.0.0
+      port: 9180
+
+apisix:
+  node_listen:
+    - port: 9080
+  enable_ipv6: false
+
+nginx_config:
+  error_log: stderr
+  error_log_level: warn
+
+plugin_attr:
+  prometheus:
+    export_uri: /apisix/prometheus/metrics
+    export_addr:
+      ip: "0.0.0.0"
+      port: 9091
