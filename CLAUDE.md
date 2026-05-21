@@ -1,4 +1,4 @@
-    ok,# CLAUDE.md
+# CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -15,6 +15,9 @@ A demo of [Apache APISIX](https://apisix.apache.org/) as an API gateway, run via
 | etcd 3.5 | gcr.io/etcd-development/etcd:v3.5.7 | Config store (APISIX reads/writes all routes, upstreams, plugins here) |
 | httpbin | kennethreitz/httpbin | Backend A — full HTTP testing toolkit |
 | whoami | traefik/whoami | Backend B — lightweight request mirror |
+| Keycloak 24 | quay.io/keycloak/keycloak:24.0.3 | Identity provider — OIDC token issuer — http://localhost:8080 (admin/admin) |
+| Prometheus 2.53 | prom/prometheus:v2.53.0 | Metrics collection (scrapes APISIX every 15s) |
+| Grafana 11.1 | grafana/grafana:11.1.0 | Metrics dashboard — http://localhost:3000 (admin/admin) |
 
 ## Running the stack
 
@@ -39,18 +42,26 @@ See `README.md` for the full setup script and test commands.
 
 ## Demo routing scenario
 
-| Route | Backend | Auth | Consumer |
-|-------|---------|------|----------|
+| Route | Backend | Auth | Credentials |
+|-------|---------|------|-------------|
 | `/httpbin/*` | httpbin | `key-auth` (`apikey` header) | alice / `alice-secret` |
 | `/whoami` | whoami | `basic-auth` | bob / `bob-secret` |
+| `/api/v1/vm/*` | httpbin | `openid-connect` (Keycloak JWT) | alice / `alice-password` via Keycloak |
+| `/api/v1/k8s/*` | whoami | `openid-connect` (Keycloak JWT) | bob / `bob-password` via Keycloak |
 
 Run the "Configure routes" block in `README.md` once after a fresh `docker compose up -d` (or after `down -v`).
+
+### Keycloak networking note
+Keycloak is configured with `KC_HOSTNAME_URL=http://keycloak:8080` so all issued JWTs carry `iss: http://keycloak:8080/realms/demo`. APISIX resolves `keycloak` via Docker DNS and validates token signatures locally using Keycloak's JWKS. External clients call `http://localhost:8080` to obtain tokens — the issuer in the token is always the Docker-internal URL regardless of which hostname was used to request it.
 
 ## Key files
 
 - `docker-compose.yml` — service definitions and port mappings
 - `apisix_conf/config.yaml` — APISIX static config (admin key, etcd host, Prometheus export)
 - `dashboard_conf/conf.yaml` — Dashboard etcd connection and login credentials
+- `keycloak_conf/realm-demo.json` — Keycloak realm imported on startup (realm, client `apisix`, users alice/bob)
+- `prometheus_conf/prometheus.yml` — Prometheus scrape config
+- `grafana_conf/provisioning/` — Grafana datasource and pre-provisioned APISIX dashboard
 
 ## Ports
 
@@ -59,8 +70,10 @@ Run the "Configure routes" block in `README.md` once after a fresh `docker compo
 | 9080 | APISIX HTTP proxy (client traffic) |
 | 9443 | APISIX HTTPS proxy |
 | 9180 | APISIX Admin API |
-| 9091 | Prometheus metrics |
+| 9091 | Prometheus metrics export |
 | 9000 | APISIX Dashboard (UI) |
+| 8080 | Keycloak (identity provider) |
+| 3000 | Grafana (metrics dashboard) |
 
 ## Config format (APISIX 3.x)
 
