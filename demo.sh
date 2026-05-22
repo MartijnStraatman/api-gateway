@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016  # $1/$2 in single-quoted JSON strings are regex captures, not bash vars
 set -euo pipefail
 
 # ── colours ────────────────────────────────────────────────────────────────────
@@ -34,6 +35,16 @@ pause() {
   echo
 }
 
+show_logs() {
+  sleep 0.4
+  echo -e "${DIM}   ── APISIX access log ─────────────────────────────────────────${RESET}"
+  docker compose logs --tail=8 --no-log-prefix apisix 2>/dev/null \
+    | grep -E '"(GET|POST|PUT|DELETE|PATCH) ' \
+    | tail -2 \
+    | while IFS= read -r line; do echo -e "   ${DIM}${line}${RESET}"; done || true
+  echo
+}
+
 show_response() {
   local label="$1" body="$2" http_code="$3"
   if [[ "$http_code" == 2* ]]; then
@@ -57,6 +68,7 @@ wait_http() {
   ok "$label is ready"
 }
 
+PROXY="http://api.demo.local:9080"
 ADMIN="http://localhost:9180/apisix/admin"
 APISIX_KEY="X-API-KEY: edd1c9f034335f136f87ad84b625c8f1"
 KC="http://localhost:8080"
@@ -71,6 +83,19 @@ echo "  ╚═══════════════════════
 echo -e "${RESET}"
 echo -e "  ${DIM}Routes · Auth · OIDC · Metrics${RESET}"
 echo
+
+# ══════════════════════════════════════════════════════════════════════════════
+header "0 · Prerequisites"
+
+if ! grep -q "api.demo.local" /etc/hosts 2>/dev/null; then
+  fail "api.demo.local not found in /etc/hosts"
+  echo
+  echo -e "  Add the following line to ${BOLD}/etc/hosts${RESET} and re-run:"
+  echo -e "  ${YELLOW}  127.0.0.1   api.demo.local${RESET}"
+  echo
+  exit 1
+fi
+ok "api.demo.local → 127.0.0.1  (found in /etc/hosts)"
 
 # ══════════════════════════════════════════════════════════════════════════════
 header "1 · Starting the stack"
@@ -201,22 +226,24 @@ APISIX looks up the key in etcd, validates it, then:
   - injects X-Internal-Token as a service-to-service credential
   - forwards the request to httpbin"
 
-cmd "curl http://localhost:9080/httpbin/get -H 'apikey: alice-secret'"
+cmd "curl $PROXY/httpbin/get -H 'apikey: alice-secret'"
 pause
-body=$(curl -s  http://localhost:9080/httpbin/get -H 'apikey: alice-secret')
-code=$(curl -so /dev/null -w "%{http_code}" http://localhost:9080/httpbin/get -H 'apikey: alice-secret')
+body=$(curl -s  $PROXY/httpbin/get -H 'apikey: alice-secret')
+code=$(curl -so /dev/null -w "%{http_code}" $PROXY/httpbin/get -H 'apikey: alice-secret')
 show_response "alice's request reached httpbin" "$body" "$code"
 echo -e "${DIM}   Injected backend token, client key stripped:${RESET}"
 echo "$body" | grep -E '"X-Internal-Token"|"Apikey"' | sed 's/^/   /'
+show_logs
 
 # ── call 2: no key ──────────────────────────────────────────────────────────
 explain "Same route, no API key in the request.
 APISIX rejects immediately — the backend never receives the request."
 
-cmd "curl http://localhost:9080/httpbin/get"
+cmd "curl $PROXY/httpbin/get"
 pause
-code=$(curl -so /dev/null -w "%{http_code}" http://localhost:9080/httpbin/get)
+code=$(curl -so /dev/null -w "%{http_code}" $PROXY/httpbin/get)
 fail "HTTP $code — blocked at the gateway"
+show_logs
 
 # ══════════════════════════════════════════════════════════════════════════════
 header "4 · basic-auth  (/whoami)"
@@ -228,22 +255,24 @@ APISIX validates the credentials, then rewrites the outbound request:
   - adds X-Internal-Token for the service layer
 The backend sees a service identity, not Bob's password."
 
-cmd "curl http://localhost:9080/whoami -u bob:bob-secret"
+cmd "curl $PROXY/whoami -u bob:bob-secret"
 pause
-body=$(curl -s  http://localhost:9080/whoami -u bob:bob-secret)
-code=$(curl -so /dev/null -w "%{http_code}" http://localhost:9080/whoami -u bob:bob-secret)
+body=$(curl -s  $PROXY/whoami -u bob:bob-secret)
+code=$(curl -so /dev/null -w "%{http_code}" $PROXY/whoami -u bob:bob-secret)
 show_response "bob's request reached whoami" "$body" "$code"
 echo -e "${DIM}   Backend receives a service token, not bob's password:${RESET}"
 echo "$body" | grep "Authorization" | sed 's/^/   /'
+show_logs
 
 # ── call 4: no credentials ──────────────────────────────────────────────────
 explain "Same route, no credentials provided.
 APISIX returns 401 — whoami is never contacted."
 
-cmd "curl http://localhost:9080/whoami"
+cmd "curl $PROXY/whoami"
 pause
-code=$(curl -so /dev/null -w "%{http_code}" http://localhost:9080/whoami)
+code=$(curl -so /dev/null -w "%{http_code}" $PROXY/whoami)
 fail "HTTP $code — blocked at the gateway"
+show_logs
 
 # ══════════════════════════════════════════════════════════════════════════════
 header "5 · OIDC — VM API  (/api/v1/vm/*)"
@@ -272,30 +301,33 @@ APISIX fetches Keycloak's public keys (JWKS) once and caches them.
 It verifies the token signature locally — no round-trip to Keycloak
 per request. Valid token → request forwarded to httpbin."
 
-cmd "curl http://localhost:9080/api/v1/vm/get -H 'Authorization: Bearer \$TOKEN'"
+cmd "curl $PROXY/api/v1/vm/get -H 'Authorization: Bearer \$TOKEN'"
 pause
-body=$(curl -s  http://localhost:9080/api/v1/vm/get -H "Authorization: Bearer $TOKEN")
-code=$(curl -so /dev/null -w "%{http_code}" http://localhost:9080/api/v1/vm/get -H "Authorization: Bearer $TOKEN")
+body=$(curl -s  $PROXY/api/v1/vm/get -H "Authorization: Bearer $TOKEN")
+code=$(curl -so /dev/null -w "%{http_code}" $PROXY/api/v1/vm/get -H "Authorization: Bearer $TOKEN")
 show_response "alice's request reached httpbin" "$(echo "$body" | jq '{url,headers:{Host:.headers.Host}}' 2>/dev/null || echo "$body")" "$code"
+show_logs
 
 # ── call 7: no token ────────────────────────────────────────────────────────
 explain "No Authorization header in the request.
 APISIX rejects with 401 before the request reaches the backend."
 
-cmd "curl http://localhost:9080/api/v1/vm/get"
+cmd "curl $PROXY/api/v1/vm/get"
 pause
-code=$(curl -so /dev/null -w "%{http_code}" http://localhost:9080/api/v1/vm/get)
+code=$(curl -so /dev/null -w "%{http_code}" $PROXY/api/v1/vm/get)
 fail "HTTP $code — no token, blocked at the gateway"
+show_logs
 
 # ── call 8: forged token ────────────────────────────────────────────────────
 explain "A token with a tampered payload and forged signature.
 APISIX verifies the signature against Keycloak's public key — it
 doesn't match. The request is rejected without involving Keycloak."
 
-cmd "curl http://localhost:9080/api/v1/vm/get -H 'Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.fake.sig'"
+cmd "curl $PROXY/api/v1/vm/get -H 'Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.fake.sig'"
 pause
-code=$(curl -so /dev/null -w "%{http_code}" http://localhost:9080/api/v1/vm/get -H "Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.fake.sig")
+code=$(curl -so /dev/null -w "%{http_code}" $PROXY/api/v1/vm/get -H "Authorization: Bearer eyJhbGciOiJSUzI1NiJ9.fake.sig")
 fail "HTTP $code — forged token rejected"
+show_logs
 
 # ══════════════════════════════════════════════════════════════════════════════
 header "6 · OIDC — Kubernetes API  (/api/v1/k8s/*)"
@@ -321,26 +353,28 @@ explain "Bob presents his JWT. APISIX validates it with the cached
 Keycloak JWKS — same mechanism as the VM route, different user
 and a different backend (whoami)."
 
-cmd "curl http://localhost:9080/api/v1/k8s/ -H 'Authorization: Bearer \$BOB_TOKEN'"
+cmd "curl $PROXY/api/v1/k8s/ -H 'Authorization: Bearer \$BOB_TOKEN'"
 pause
-body=$(curl -s  http://localhost:9080/api/v1/k8s/ -H "Authorization: Bearer $BOB_TOKEN")
-code=$(curl -so /dev/null -w "%{http_code}" http://localhost:9080/api/v1/k8s/ -H "Authorization: Bearer $BOB_TOKEN")
+body=$(curl -s  $PROXY/api/v1/k8s/ -H "Authorization: Bearer $BOB_TOKEN")
+code=$(curl -so /dev/null -w "%{http_code}" $PROXY/api/v1/k8s/ -H "Authorization: Bearer $BOB_TOKEN")
 show_response "bob's request reached whoami" "$body" "$code"
+show_logs
 
 # ── call 11: no token ───────────────────────────────────────────────────────
 explain "No token — same protection on every OIDC-protected route."
 
-cmd "curl http://localhost:9080/api/v1/k8s/"
+cmd "curl $PROXY/api/v1/k8s/"
 pause
-code=$(curl -so /dev/null -w "%{http_code}" http://localhost:9080/api/v1/k8s/)
+code=$(curl -so /dev/null -w "%{http_code}" $PROXY/api/v1/k8s/)
 fail "HTTP $code — blocked at the gateway"
+show_logs
 
 # ══════════════════════════════════════════════════════════════════════════════
 header "7 · Stack summary"
 
 echo -e "  ${BOLD}Service endpoints:${RESET}"
 echo
-echo -e "  ${GREEN}●${RESET} APISIX proxy          ${BOLD}http://localhost:9080${RESET}"
+echo -e "  ${GREEN}●${RESET} APISIX proxy          ${BOLD}$PROXY${RESET}"
 echo -e "  ${GREEN}●${RESET} APISIX Admin API      ${BOLD}http://localhost:9180${RESET}  ${DIM}(key: edd1c9f034335f136f87ad84b625c8f1)${RESET}"
 echo -e "  ${GREEN}●${RESET} APISIX Dashboard      ${BOLD}http://localhost:9000${RESET}  ${DIM}(admin / admin)${RESET}"
 echo -e "  ${GREEN}●${RESET} Keycloak              ${BOLD}http://localhost:8080${RESET}  ${DIM}(admin / admin)${RESET}"

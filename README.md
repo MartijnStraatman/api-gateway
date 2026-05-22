@@ -19,6 +19,13 @@ A minimal Docker Compose setup that demonstrates [Apache APISIX](https://apisix.
 
 - Docker ≥ 24
 - Docker Compose v2 (`docker compose` command)
+- Add the local domain to `/etc/hosts`:
+
+```
+127.0.0.1   api.demo.local
+```
+
+All demo curl commands use `http://api.demo.local:9080`. APISIX responds to any hostname on port 9080 — this is purely a DNS convenience so the URL looks like a real API endpoint.
 
 ## Start
 
@@ -59,20 +66,20 @@ Client                     APISIX                          Backend
 
 ```bash
 # Authorised — note: no apikey in forwarded headers, X-Internal-Token is present
-curl http://localhost:9080/httpbin/get -H 'apikey: alice-secret'
+curl http://api.demo.local:9080/httpbin/get -H 'apikey: alice-secret'
 
 # No key → 401
-curl http://localhost:9080/httpbin/get
+curl http://api.demo.local:9080/httpbin/get
 ```
 
 ### Test route 2 — whoami, basic-auth
 
 ```bash
 # Authorised — Authorization header is replaced with Bearer token for backend
-curl http://localhost:9080/whoami -u bob:bob-secret
+curl http://api.demo.local:9080/whoami -u bob:bob-secret
 
 # No credentials → 401
-curl http://localhost:9080/whoami
+curl http://api.demo.local:9080/whoami
 ```
 
 ### Test route 3 — VM API (/api/v1/vm/*) — Keycloak OIDC
@@ -85,10 +92,10 @@ TOKEN=$(curl -s -X POST http://localhost:8080/realms/demo/protocol/openid-connec
   | jq -r .access_token)
 
 # 2. Call the API — prefix stripped: /api/v1/vm/get → /get on httpbin
-curl http://localhost:9080/api/v1/vm/get -H "Authorization: Bearer $TOKEN"
+curl http://api.demo.local:9080/api/v1/vm/get -H "Authorization: Bearer $TOKEN"
 
 # No token → 401
-curl http://localhost:9080/api/v1/vm/get
+curl http://api.demo.local:9080/api/v1/vm/get
 ```
 
 ### Test route 4 — Kubernetes API (/api/v1/k8s/*) — Keycloak OIDC
@@ -101,10 +108,10 @@ TOKEN=$(curl -s -X POST http://localhost:8080/realms/demo/protocol/openid-connec
   | jq -r .access_token)
 
 # 2. Call the API — prefix stripped: /api/v1/k8s/ → / on whoami
-curl http://localhost:9080/api/v1/k8s/ -H "Authorization: Bearer $TOKEN"
+curl http://api.demo.local:9080/api/v1/k8s/ -H "Authorization: Bearer $TOKEN"
 
 # No token → 401
-curl http://localhost:9080/api/v1/k8s/
+curl http://api.demo.local:9080/api/v1/k8s/
 ```
 
 Routes 1 and 2 inject `X-Consumer-Username` so the backend knows who called without receiving the raw credential. Routes 3 and 4 use Keycloak JWTs — APISIX validates the token signature locally via Keycloak's JWKS and forwards the request if valid.
@@ -264,3 +271,27 @@ docker compose down -v   # full reset, etcd wiped
 | `grafana_conf/provisioning/` | Grafana datasource + pre-provisioned APISIX dashboard |
 
 **Admin API key** (`deployment.admin.admin_key[].key` in `apisix_conf/config.yaml`) — change this before any non-local deployment.
+
+## Improvement: clean URL via Caddy
+
+Currently the proxy is reachable at `http://api.demo.local:9080` — the port is visible. To serve on port 80 without the number, add a [Caddy](https://caddyserver.com/) reverse proxy to `docker-compose.yml`:
+
+```yaml
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    networks:
+      - apisix
+```
+
+`caddy/Caddyfile`:
+```
+api.demo.local {
+    reverse_proxy apisix:9080
+}
+```
+
+Add `127.0.0.1 api.demo.local` to `/etc/hosts` (already required) and requests to `http://api.demo.local/httpbin/get` will reach APISIX with no port number. Caddy also handles automatic HTTPS if you point a real domain at the host.

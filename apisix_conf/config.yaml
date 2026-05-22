@@ -29,6 +29,9 @@ apisix:
 nginx_config:
   error_log: stderr
   error_log_level: warn
+  http:
+    access_log: /dev/stdout
+    access_log_buffer: 1
 
 plugin_attr:
   prometheus:
